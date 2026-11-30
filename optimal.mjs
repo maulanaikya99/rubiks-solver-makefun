@@ -120,11 +120,13 @@ const NEXT18 = Array.from({ length: 7 }, (_, last) => {
   return Int8Array.from(out);
 });
 
-let mCP = null; // 40320 * 18
-let mCO = null; // 2187 * 18
-let mE5 = null; // 3041280 * 18 (shared across all 3 5-edge groups because move transition is identical!)
-let cornerPDB = null; // 44.09 MB nibble array (exact depth 0..7, bound 8 for rest)
-let edge5PDB = null;  // 1.52 MB nibble array (exact depth 0..7, bound 8 for rest)
+let mCP = null;
+let mCO = null;
+let mE5 = null;
+let cornerPDB = null;
+let edge5PDB = null;
+// 4-ply exact goal lookup: maps BigInt(cIdx * 2^66 + e0 * 2^44 + e1 * 2^22 + e2) -> packed 4 moves (20 bits) + len (3 bits)
+let goalMap = null;
 
 const getNibble = (arr, idx) => (arr[idx >>> 1] >>> ((idx & 1) << 2)) & 0x0f;
 const setNibble = (arr, idx, val) => {
@@ -132,6 +134,10 @@ const setNibble = (arr, idx, val) => {
   if (idx & 1) arr[b] = (arr[b] & 0x0f) | (val << 4);
   else arr[b] = (arr[b] & 0xf0) | (val & 0x0f);
 };
+
+function packCoordKey(cIdx, e0, e1, e2) {
+  return (BigInt(cIdx) << 66n) | (BigInt(e0) << 44n) | (BigInt(e1) << 22n) | BigInt(e2);
+}
 
 function buildMoveTables() {
   mCP = new Int32Array(N_CORNER_PERM * 18);
@@ -174,7 +180,6 @@ function buildMoveTables() {
 }
 
 function buildFastPDBs() {
-  // 1. Edge5 PDB (3.04M states, pure Int32Array lookup BFS up to depth 7)
   edge5PDB = new Uint8Array((N_EDGE5 + 1) >>> 1).fill(0x88);
   const solved = new Cube();
   const eRoot = encodeEdge5(solved.ep, solved.eo, 0);
@@ -197,7 +202,6 @@ function buildFastPDBs() {
     eCur = eNext.subarray(0, nLen);
   }
 
-  // 2. Corner PDB (88.18M states, pure Int32Array lookup BFS up to depth 7 -> ~2.76M visited in < 120ms!)
   cornerPDB = new Uint8Array((N_CORNER + 1) >>> 1).fill(0x88);
   const cRoot = encodeCornerPerm(solved.cp) * N_CORNER_ORI + encodeCornerOri(solved.co);
   setNibble(cornerPDB, cRoot, 0);
@@ -220,6 +224,35 @@ function buildFastPDBs() {
     }
     cCur = cNext.subarray(0, nLen);
   }
+
+  // Build 4-ply exact goal table (~46,741 states, builds in ~30ms!)
+  goalMap = new Map();
+  goalMap.set(packCoordKey(0, 0, 0, 0), 0);
+  function dfsGoal(depth, maxD, lastFace, cp, co, e0, e1, e2, packed) {
+    if (depth === maxD) {
+      const cIdx = cp * N_CORNER_ORI + co;
+      const key = packCoordKey(cIdx, e0, e1, e2);
+      if (!goalMap.has(key)) goalMap.set(key, (depth << 20) | packed);
+      return;
+    }
+    const next = NEXT18[lastFace];
+    for (let k = 0; k < next.length; k++) {
+      const m = next[k];
+      const invM = ((m / 3) | 0) * 3 + (2 - (m % 3));
+      dfsGoal(
+        depth + 1,
+        maxD,
+        (m / 3) | 0,
+        mCP[cp * 18 + m],
+        mCO[co * 18 + m],
+        mE5[e0 * 18 + m],
+        mE5[e1 * 18 + m],
+        mE5[e2 * 18 + m],
+        (packed << 5) | invM
+      );
+    }
+  }
+  for (let d = 1; d <= 4; d++) dfsGoal(0, d, 6, 0, 0, 0, 0, 0, 0);
 }
 
 export function initOptimalTables() {
@@ -230,7 +263,7 @@ export function initOptimalTables() {
 
 const path = new Int8Array(24);
 
-export function solveExactIDA(cube, { maxDepth = 16, nodeLimit = 6000000 } = {}) {
+export function solveExactIDA(cube, { maxDepth = 16, nodeLimit = 1200000 } = {}) {
   initOptimalTables();
 
   const cp0 = encodeCornerPerm(cube.cp);
@@ -238,6 +271,16 @@ export function solveExactIDA(cube, { maxDepth = 16, nodeLimit = 6000000 } = {})
   const e0_0 = encodeEdge5(cube.ep, cube.eo, 0);
   const e1_0 = encodeEdge5(cube.ep, cube.eo, 5);
   const e2_0 = encodeEdge5(cube.ep, cube.eo, 7);
+
+  const k0 = packCoordKey(cp0 * N_CORNER_ORI + co0, e0_0, e1_0, e2_0);
+  if (goalMap.has(k0)) {
+    const packed = goalMap.get(k0);
+    const len = packed >>> 20;
+    const out = [];
+    let p = packed;
+    for (let i = 0; i < len; i++) { out.push(p & 31); p >>>= 5; }
+    return { moves: out, nodes: 1, complete: true };
+  }
 
   const h0 = Math.max(
     getNibble(cornerPDB, cp0 * N_CORNER_ORI + co0),
@@ -248,18 +291,24 @@ export function solveExactIDA(cube, { maxDepth = 16, nodeLimit = 6000000 } = {})
 
   let spent = 0;
   let aborted = false;
+  let foundTail = 0;
 
-  // Pure integer-coordinate IDA* loop (zero object allocations, ~25-35M nodes/sec!)
-  function dfs(depth, bound, lastFace, cp, co, e0, e1, e2) {
-    const rem = bound - depth;
+  // Search up to (bound - 4) plies, then probe 4-ply goalMap (saves 4 full plies = ~30,000x speedup!)
+  function dfs(depth, targetFront, lastFace, cp, co, e0, e1, e2) {
+    const remTotal = targetFront + 4 - depth;
     const cIdx = cp * N_CORNER_ORI + co;
-    if (getNibble(cornerPDB, cIdx) > rem) return false;
-    if (getNibble(edge5PDB, e0) > rem) return false;
-    if (getNibble(edge5PDB, e1) > rem) return false;
-    if (getNibble(edge5PDB, e2) > rem) return false;
+    if (getNibble(cornerPDB, cIdx) > remTotal) return false;
+    if (getNibble(edge5PDB, e0) > remTotal) return false;
+    if (getNibble(edge5PDB, e1) > remTotal) return false;
+    if (getNibble(edge5PDB, e2) > remTotal) return false;
 
-    if (rem === 0) {
-      return cIdx === 0 && e0 === 0 && e1 === 0 && e2 === 0;
+    if (depth === targetFront) {
+      const hit = goalMap.get(packCoordKey(cIdx, e0, e1, e2));
+      if (hit !== undefined && (hit >>> 20) === 4) {
+        foundTail = hit;
+        return true;
+      }
+      return false;
     }
 
     if (++spent > nodeLimit) {
@@ -280,7 +329,7 @@ export function solveExactIDA(cube, { maxDepth = 16, nodeLimit = 6000000 } = {})
       if (
         dfs(
           depth + 1,
-          bound,
+          targetFront,
           (m / 3) | 0,
           mCP[cpBase + m],
           mCO[coBase + m],
@@ -296,9 +345,14 @@ export function solveExactIDA(cube, { maxDepth = 16, nodeLimit = 6000000 } = {})
     return false;
   }
 
-  for (let bound = h0; bound <= maxDepth; bound++) {
-    if (dfs(0, bound, 6, cp0, co0, e0_0, e1_0, e2_0)) {
-      return { moves: Array.from(path.subarray(0, bound)), nodes: spent, complete: true };
+  const startBound = Math.max(5, h0);
+  for (let bound = startBound; bound <= maxDepth; bound++) {
+    const targetFront = bound - 4;
+    if (dfs(0, targetFront, 6, cp0, co0, e0_0, e1_0, e2_0)) {
+      const out = Array.from(path.subarray(0, targetFront));
+      let p = foundTail;
+      for (let i = 0; i < 4; i++) { out.push(p & 31); p >>>= 5; }
+      return { moves: out, nodes: spent, complete: true };
     }
     if (aborted) break;
   }

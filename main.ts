@@ -64,11 +64,11 @@ function isValidSolution(rawCube: Cube, moves: number[]): boolean {
 function solveOptimal(rawCube: Cube): number[] {
   const inv0 = invertCube(rawCube);
 
-  // Stage 1: Exact Optimal IDA* (God's Algorithm) on forward and inverse cube up to depth 16
+  // Stage 1: Exact Optimal IDA* with 4-ply MitM (reaches depth 16 at search depth 12!)
   for (const [d, budget] of [
-    [14, 1500000],
-    [15, 2500000],
-    [16, 4500000],
+    [14, 150000],
+    [15, 350000],
+    [16, 750000],
   ] as const) {
     const fwd = solveExactIDA(rawCube, { maxDepth: d, nodeLimit: budget });
     if (fwd.moves && isValidSolution(rawCube, fwd.moves)) return fwd.moves;
@@ -80,11 +80,11 @@ function solveOptimal(rawCube: Cube): number[] {
     }
   }
 
-  // Stage 2: Depth 17 exact check before falling back to 6-view Two-Phase
-  const fwd17 = solveExactIDA(rawCube, { maxDepth: 17, nodeLimit: 4000000 });
+  // Stage 2: Depth 17 exact check (search depth 13)
+  const fwd17 = solveExactIDA(rawCube, { maxDepth: 17, nodeLimit: 900000 });
   if (fwd17.moves && isValidSolution(rawCube, fwd17.moves)) return fwd17.moves;
 
-  const bwd17 = solveExactIDA(inv0, { maxDepth: 17, nodeLimit: 4000000 });
+  const bwd17 = solveExactIDA(inv0, { maxDepth: 17, nodeLimit: 900000 });
   if (bwd17.moves) {
     const m = invertMoves(bwd17.moves);
     if (isValidSolution(rawCube, m)) return m;
@@ -108,7 +108,7 @@ function solveOptimal(rawCube: Cube): number[] {
 
   for (const v of views) {
     if (bestLen <= 16) break;
-    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 1500000, minTarget: 16, maxD2: 7 });
+    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 800000, minTarget: 16, maxD2: 7 });
     if (res.moves && res.moves.length < bestLen) {
       let m = v.inv ? invertMoves(res.moves) : res.moves;
       m = unmapMoves(m, v.rot);
@@ -120,7 +120,7 @@ function solveOptimal(rawCube: Cube): number[] {
   }
 
   if (!bestMoves) {
-    const res = solve(rawCube, { maxLength: 24, nodes: 5000000, minTarget: 18, maxD2: 14 });
+    const res = solve(rawCube, { maxLength: 24, nodes: 3000000, minTarget: 18, maxD2: 14 });
     bestMoves = res.moves && isValidSolution(rawCube, res.moves) ? res.moves : [];
   }
 
