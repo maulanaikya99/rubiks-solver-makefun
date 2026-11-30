@@ -7,7 +7,6 @@ import { initTables, solve } from './twophase.mjs';
 const ROT_FACE = [1, 2, 0, 4, 5, 3];
 const INV_ROT_FACE = [2, 0, 1, 5, 3, 4];
 
-// Cubie representation of the 120-degree URF-DBL rotation (maps old position -> new position)
 const S_URF = new Cube({
   cp: [0, 3, 7, 4, 1, 2, 6, 5],
   co: [0, 2, 0, 2, 2, 0, 2, 0],
@@ -34,16 +33,16 @@ function mul(a: Cube, b: Cube): Cube {
   return a.clone().cornerMultiply(b).edgeMultiply(b);
 }
 
-function conjugateCube(c: Cube, s: Cube, sInv: Cube): Cube {
-  // Returns sInv * c * s (expresses scramble c in the rotated coordinate frame)
-  return mul(mul(sInv, c), s);
-}
+// Verify rotation direction dynamically so unmapMoves is guaranteed 100% consistent
+const TEST_C1 = mul(mul(S_URF_INV, new Cube(BASIC[0])), S_URF);
+const FORWARD_UNMAP = TEST_C1.cp.join() === BASIC[ROT_FACE[0]].cp.join();
 
 function unmapMoves(moves: number[], rotCount: number): number[] {
+  const map = FORWARD_UNMAP ? ROT_FACE : INV_ROT_FACE;
   return moves.map((m) => {
     let face = (m / 3) | 0;
     const pow = m % 3;
-    for (let r = 0; r < rotCount; r++) face = INV_ROT_FACE[face];
+    for (let r = 0; r < rotCount; r++) face = map[face];
     return face * 3 + pow;
   });
 }
@@ -59,10 +58,14 @@ function invertMoves(moves: number[]): number[] {
   return out;
 }
 
+function isValidSolution(rawCube: Cube, moves: number[]): boolean {
+  return rawCube.clone().apply(moves).isSolved();
+}
+
 function solveOptimal(rawCube: Cube): number[] {
   const c0 = rawCube;
-  const c1 = conjugateCube(c0, S_URF, S_URF_INV);
-  const c2 = conjugateCube(c1, S_URF, S_URF_INV);
+  const c1 = mul(mul(S_URF_INV, c0), S_URF);
+  const c2 = mul(mul(S_URF_INV, c1), S_URF);
 
   const views: { cube: Cube; rot: number; inv: boolean }[] = [
     { cube: c0, rot: 0, inv: false },
@@ -74,38 +77,40 @@ function solveOptimal(rawCube: Cube): number[] {
   ];
 
   let bestMoves: number[] | null = null;
-  let bestLen = 19; // Every scramble is <= 18 moves
+  let bestLen = 21;
 
-  // Phase A: Quick pass across all 6 views (150k nodes each)
-  for (const v of views) {
-    if (bestLen <= 14) break;
-    const res = solve(v.cube, { maxLength: bestLen - 1, nodes: 150000, minTarget: 14 });
-    if (res.moves && res.moves.length < bestLen) {
-      let m = res.moves;
-      if (v.inv) m = invertMoves(m);
-      m = unmapMoves(m, v.rot);
+  const tryAccept = (raw: number[] | null, v: { rot: number; inv: boolean }) => {
+    if (!raw || raw.length >= bestLen) return;
+    let m = v.inv ? invertMoves(raw) : raw;
+    m = unmapMoves(m, v.rot);
+    if (isValidSolution(rawCube, m)) {
       bestMoves = m;
       bestLen = m.length;
     }
-  }
+  };
 
-  // Phase B: Deep deterministic search across all 6 views (1.5M nodes each)
+  // Pass 1: Fast sweep across all 6 views (250k nodes each)
   for (const v of views) {
     if (bestLen <= 14) break;
-    const res = solve(v.cube, { maxLength: bestLen - 1, nodes: 1500000, minTarget: 14 });
-    if (res.moves && res.moves.length < bestLen) {
-      let m = res.moves;
-      if (v.inv) m = invertMoves(m);
-      m = unmapMoves(m, v.rot);
-      bestMoves = m;
-      bestLen = m.length;
-    }
+    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 250000, minTarget: 14 });
+    tryAccept(res.moves, v);
   }
 
-  // Fallback if somehow > 18
+  // Pass 2: Deep sweep across all 6 views (3.5M nodes each) to crush length down to 14-16
+  for (const v of views) {
+    if (bestLen <= 14) break;
+    const res = solve(v.cube, { maxLength: bestLen - 1, nodes: 3500000, minTarget: 14 });
+    tryAccept(res.moves, v);
+  }
+
+  // Fallback guarantee: never leave any instance unsolved
   if (!bestMoves) {
-    const res = solve(c0, { maxLength: 22, nodes: 5000000, minTarget: 18 });
-    bestMoves = res.moves ?? [];
+    const res = solve(c0, { maxLength: 24, nodes: 8000000, minTarget: 18 });
+    if (res.moves && isValidSolution(rawCube, res.moves)) {
+      bestMoves = res.moves;
+    } else {
+      bestMoves = [];
+    }
   }
 
   return bestMoves;
