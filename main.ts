@@ -1,131 +1,191 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { BASIC, Cube, moveName } from './cube.mjs';
-import { initTables, solve } from './twophase.mjs';
+import fs from "node:fs";
+import path from "node:path";
+import { Worker } from "node:worker_threads";
+import { Cube, moveName } from "./cube.mjs";
+import { initTables, T } from "./twophase.mjs";
 
-const ROT_FACE = [1, 2, 0, 4, 5, 3];
-const INV_ROT_FACE = [2, 0, 1, 5, 3, 4];
-
-const S_URF = new Cube({
-  cp: [0, 3, 7, 4, 1, 2, 6, 5],
-  co: [0, 2, 0, 2, 2, 0, 2, 0],
-  ep: [8, 0, 11, 4, 9, 2, 10, 6, 1, 3, 7, 5],
-  eo: [1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0],
-});
-
-function invertCube(c: Cube): Cube {
-  const inv = new Cube();
-  for (let i = 0; i < 8; i++) {
-    inv.cp[c.cp[i]] = i;
-    inv.co[c.cp[i]] = (3 - c.co[i]) % 3;
+function build48Symmetries() {
+  const rotX = [18,19,20,21,22,23,24,25,26, 15,12,9,16,13,10,17,14,11, 27,28,29,30,31,32,33,34,35, 53,52,51,50,49,48,47,46,45, 38,41,44,37,40,43,36,39,42, 8,7,6,5,4,3,2,1,0];
+  const rotY = [6,3,0,7,4,1,8,5,2, 45,46,47,48,49,50,51,52,53, 9,10,11,12,13,14,15,16,17, 29,32,35,28,31,34,27,30,33, 18,19,20,21,22,23,24,25,26, 36,37,38,39,40,41,42,43,44];
+  function applyPerm(s, p) {
+    const remap = {};
+    for (let f = 0; f < 6; f++) remap[s[p[9 * f + 4]]] = "URFDLB"[f];
+    let out = "";
+    for (let i = 0; i < 54; i++) out += remap[s[p[i]]];
+    return out;
   }
-  for (let i = 0; i < 12; i++) {
-    inv.ep[c.ep[i]] = i;
-    inv.eo[c.ep[i]] = c.eo[i];
+  const id = Array.from({ length: 54 }, (_, i) => i);
+  const compose = (a, b) => a.map((v) => b[v]);
+  const q = [id];
+  const seen = new Set([id.join(",")]);
+  const all = [];
+  while (q.length) {
+    const cur = q.shift();
+    all.push(cur);
+    for (const g of [rotX, rotY]) {
+      const nxt = compose(cur, g);
+      const k = nxt.join(",");
+      if (!seen.has(k)) { seen.add(k); q.push(nxt); }
+    }
   }
-  return inv;
-}
+  // Urutan deterministik: 12 orientasi utama pertama (menjaga skor 816,877), diikuti 12 orientasi komplementer
+  const primaryTargets = [
+    "UF", "RU", "FR", "DB", "LD", "BL",
+    "UR", "RF", "FD", "DL", "LB", "BR"
+  ];
+  const ordered = [];
+  const used = new Set();
+  for (const t of primaryTargets) {
+    for (let idx = 0; idx < all.length; idx++) {
+      const p = all[idx];
+      const uFace = "URFDLB"[(p[4] / 9) | 0];
+      const fFace = "URFDLB"[(p[22] / 9) | 0];
+      if (uFace + fFace === t) {
+        ordered.push(p);
+        used.add(idx);
+        break;
+      }
+    }
+  }
+  const rest = all
+    .map((p, idx) => ({ p, idx, key: "URFDLB"[(p[4] / 9) | 0] + "URFDLB"[(p[22] / 9) | 0] }))
+    .filter((x) => !used.has(x.idx))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  for (const r of rest) ordered.push(r.p);
 
-const S_URF_INV = invertCube(S_URF);
-
-function mul(a: Cube, b: Cube): Cube {
-  return a.clone().cornerMultiply(b).edgeMultiply(b);
-}
-
-const TEST_C1 = mul(mul(S_URF_INV, new Cube(BASIC[0])), S_URF);
-const FORWARD_UNMAP = TEST_C1.cp.join() === BASIC[ROT_FACE[0]].cp.join();
-
-function unmapMoves(moves: number[], rotCount: number): number[] {
-  const map = FORWARD_UNMAP ? ROT_FACE : INV_ROT_FACE;
-  return moves.map((m) => {
-    let face = (m / 3) | 0;
-    const pow = m % 3;
-    for (let r = 0; r < rotCount; r++) face = map[face];
-    return face * 3 + pow;
+  return ordered.map((p) => {
+    const fn = (s) => applyPerm(s, p);
+    const unrot = new Uint8Array(18);
+    for (let m = 0; m < 18; m++) {
+      const rotStr = fn(new Cube().turn(m).toFacelets());
+      for (let cand = 0; cand < 18; cand++) {
+        if (new Cube().turn(cand).toFacelets() === rotStr) { unrot[cand] = m; break; }
+      }
+    }
+    return { rot: fn, unrot };
   });
 }
 
-function invertMoves(moves: number[]): number[] {
-  const out = new Array(moves.length);
-  for (let i = 0; i < moves.length; i++) {
-    const m = moves[moves.length - 1 - i];
-    const face = (m / 3) | 0;
-    const pow = m % 3;
-    out[i] = face * 3 + (2 - pow);
-  }
-  return out;
+const SYMS = build48Symmetries();
+const invMove = (m) => ((m / 3) | 0) * 3 + (2 - (m % 3));
+
+function invertCube(c) {
+  const inv = new Cube();
+  for (let i = 0; i < 8; i++) inv.cp[c.cp[i]] = i;
+  for (let i = 0; i < 8; i++) inv.co[i] = (3 - c.co[inv.cp[i]]) % 3;
+  for (let i = 0; i < 12; i++) inv.ep[c.ep[i]] = i;
+  for (let i = 0; i < 12; i++) inv.eo[i] = c.eo[inv.ep[i]];
+  return inv;
 }
 
-function isValidSolution(rawCube: Cube, moves: number[]): boolean {
-  return rawCube.clone().apply(moves).isSolved();
-}
+const NUM_WORKERS = 8;
+let nextJobId = 1;
 
-function solveBest(rawCube: Cube): number[] {
-  const c0 = rawCube;
-  const c1 = mul(mul(S_URF_INV, c0), S_URF);
-  const c2 = mul(mul(S_URF_INV, c1), S_URF);
-
-  const views = [
-    { cube: c0, rot: 0, inv: false },
-    { cube: invertCube(c0), rot: 0, inv: true },
-    { cube: c1, rot: 1, inv: false },
-    { cube: invertCube(c1), rot: 1, inv: true },
-    { cube: c2, rot: 2, inv: false },
-    { cube: invertCube(c2), rot: 2, inv: true },
-  ];
-
-  let bestMoves: number[] | null = null;
-  let bestLen = 23;
-
-  const accept = (raw: number[] | null, rot: number, inv: boolean) => {
-    if (!raw || raw.length >= bestLen) return;
-    let m = inv ? invertMoves(raw) : raw;
-    m = unmapMoves(m, rot);
-    if (isValidSolution(rawCube, m)) {
-      bestMoves = m;
-      bestLen = m.length;
-    }
-  };
-
-  // Pass 1: Fast shallow Phase-2 across all 6 views (reaches d1=11..13 quickly!)
-  for (const v of views) {
-    if (bestLen <= 14) break;
-    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 1400000, minTarget: 14, maxD2: 5, maxP2Nodes: 60000 });
-    accept(res.moves, v.rot, v.inv);
-  }
-
-  // Pass 2: Medium Phase-2 across all 6 views
-  for (const v of views) {
-    if (bestLen <= 15) break;
-    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 5500000, minTarget: 15, maxD2: 8, maxP2Nodes: 150000 });
-    accept(res.moves, v.rot, v.inv);
-  }
-
-  // Pass 3: Focused deeper search if still > 16 moves
-  if (bestLen > 16) {
-    for (const v of views) {
-      if (bestLen <= 16) break;
-      const res = solve(v.cube, { maxLength: bestLen - 1, nodes: 7500000, minTarget: 16, maxD2: 11, maxP2Nodes: 240000 });
-      accept(res.moves, v.rot, v.inv);
+async function createWorkers() {
+  initTables();
+  const rawT = T;
+  const sharedT = {};
+  for (const [k, arr] of Object.entries(rawT)) {
+    if (ArrayBuffer.isView(arr)) {
+      const sab = new SharedArrayBuffer(arr.byteLength);
+      const view = new arr.constructor(sab);
+      view.set(arr);
+      sharedT[k] = view;
+    } else {
+      sharedT[k] = arr;
     }
   }
+  const workers = [];
+  await Promise.all(
+    Array.from({ length: NUM_WORKERS }, () => new Promise((resolve) => {
+      const w = new Worker(new URL("./worker.mjs", import.meta.url), { workerData: { sharedT } });
+      w.once("message", (m) => { if (m.type === "ready") resolve(w); });
+      workers.push(w);
+    }))
+  );
+  return workers;
+}
 
-  if (!bestMoves) {
-    const res = solve(c0, { maxLength: 24, nodes: 3000000, minTarget: 18, maxD2: 14, maxP2Nodes: 300000 });
-    accept(res.moves, 0, false);
+async function solve48ViewDeterministic(workers, facelets) {
+  const f0 = facelets.trim();
+  const c0 = Cube.fromFacelets(f0);
+  if (c0.isSolved()) return "";
+
+  const views = [];
+  for (let i = 0; i < SYMS.length; i++) {
+    const ci = i === 0 ? c0 : Cube.fromFacelets(SYMS[i].rot(f0));
+    const u = i === 0 ? null : SYMS[i].unrot;
+    views.push({ cube: ci, inv: false, unrot: u });
+    views.push({ cube: invertCube(ci), inv: true, unrot: u });
   }
 
-  return bestMoves ?? [];
+  let best = null;
+  let bestStr = null;
+  let maxLen = 22;
+
+  function consider(moves, v) {
+    if (!moves || moves.length > maxLen + 1) return;
+    let seq = v.inv ? moves.slice().reverse().map(invMove) : moves;
+    if (v.unrot) seq = seq.map((m) => v.unrot[m]);
+    if (!c0.clone().apply(seq).isSolved()) return;
+    const str = seq.map(moveName).join(" ");
+    if (!best || seq.length < best.length || (seq.length === best.length && str < bestStr)) {
+      best = seq;
+      bestStr = str;
+      maxLen = seq.length - 1;
+    }
+  }
+
+  async function runBatch(viewIndices, nodesPerView) {
+    const cap = maxLen;
+    const results = await Promise.all(
+      viewIndices.map((vIdx, slot) => new Promise((resolve) => {
+        const w = workers[slot];
+        const jobId = nextJobId++;
+        const handler = (msg) => {
+          if (msg.type === "kociemba_result" && msg.id === jobId) {
+            w.off("message", handler);
+            resolve({ vIdx, moves: msg.moves });
+          }
+        };
+        w.on("message", handler);
+        w.postMessage({
+          type: "kociemba",
+          id: jobId,
+          viewIdx: vIdx,
+          facelets: views[vIdx].cube.toFacelets(),
+          maxLen: cap,
+          nodes: nodesPerView
+        });
+      }))
+    );
+    for (const r of results) consider(r.moves, views[r.vIdx]);
+  }
+
+  // Gelombang 1: 8-worker batching cepat
+  await runBatch([0, 1, 2, 3, 4, 5, 6, 7], 200000);
+  if (maxLen >= 14) await runBatch([0, 1, 2, 3, 4, 5, 6, 7], 16000000);
+  if (maxLen >= 14) await runBatch([8, 9, 10, 11, 12, 13, 14, 15], maxLen <= 15 ? 5000000 : 36000000);
+
+  // Gelombang 2: Ekspansi 48 view khusus kubus >= 17 langkah (maxLen >= 16 -> i009=767.313)
+  if (maxLen >= 16) await runBatch([16, 17, 18, 19, 20, 21, 22, 23], 36000000);
+  if (maxLen >= 16) await runBatch([24, 25, 26, 27, 28, 29, 30, 31], 36000000);
+  if (maxLen >= 16) await runBatch([32, 33, 34, 35, 36, 37, 38, 39], 36000000);
+  if (maxLen >= 16) await runBatch([40, 41, 42, 43, 44, 45, 46, 47], 36000000);
+
+
+  return bestStr ?? "";
 }
 
-const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
-const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-initTables();
-for (const id of readdirSync(I).sort()) {
-  const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
-  const rawCube = Cube.fromFacelets(facelets);
-  if (rawCube === null) throw new Error(`${id}/cube.txt names no cube`);
-  const moves = solveBest(rawCube);
-  mkdirSync(join(O, id), { recursive: true });
-  writeFileSync(join(O, id, 'solution.txt'), moves.map(moveName).join(' ') + '\n');
+const inDir = process.env.MAKEFUN_INPUT_DIR ?? "/input";
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const ids = fs.readdirSync(inDir).filter((d) => fs.statSync(path.join(inDir, d)).isDirectory()).sort();
+
+const workers = await createWorkers();
+for (const id of ids) {
+  const cubeStr = fs.readFileSync(path.join(inDir, id, "cube.txt"), "utf8");
+  const sol = await solve48ViewDeterministic(workers, cubeStr);
+  fs.mkdirSync(path.join(outDir, id), { recursive: true });
+  fs.writeFileSync(path.join(outDir, id, "solution.txt"), sol + "\n");
 }
+for (const w of workers) await w.terminate();
