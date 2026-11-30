@@ -77,43 +77,32 @@ function solveBest(rawCube: Cube): number[] {
   let bestMoves: number[] | null = null;
   let bestLen = 23;
 
-  const accept = (raw: number[] | null, rot: number, inv: boolean) => {
-    if (!raw || raw.length >= bestLen) return;
-    let m = inv ? invertMoves(raw) : raw;
-    m = unmapMoves(m, rot);
-    if (isValidSolution(rawCube, m)) {
-      bestMoves = m;
-      bestLen = m.length;
-    }
-  };
-
-  // Pass 1: Fast shallow Phase-2 across all 6 views (6 * 600k = 3.6M max nodes/cube)
-  for (const v of views) {
-    if (bestLen <= 14) break;
-    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 600000, minTarget: 14, maxD2: 5, maxP2Nodes: 50000 });
-    accept(res.moves, v.rot, v.inv);
-  }
-
-  // Pass 2: Medium depth across all 6 views (6 * 1.4M = 8.4M max nodes/cube)
-  for (const v of views) {
-    if (bestLen <= 15) break;
-    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 1400000, minTarget: 15, maxD2: 8, maxP2Nodes: 100000 });
-    accept(res.moves, v.rot, v.inv);
-  }
-
-  // Pass 3: Focused deeper search ONLY if still > 17 moves
-  if (bestLen > 17) {
+  // True Kociemba Total-Length Iterative Deepening across all 6 views (L = 14, 15, 16, 17, 18)
+  for (const [targetL, nodeCap, d2Cap] of [
+    [14, 400000, 6],
+    [15, 700000, 7],
+    [16, 1200000, 8],
+    [17, 1500000, 9],
+    [18, 1200000, 10],
+  ] as const) {
+    if (bestLen <= targetL) break;
     for (const v of views) {
-      if (bestLen <= 16) break;
-      const res = solve(v.cube, { maxLength: bestLen - 1, nodes: 1600000, minTarget: 16, maxD2: 11, maxP2Nodes: 150000 });
-      accept(res.moves, v.rot, v.inv);
+      const res = solve(v.cube, { maxLength: targetL, nodes: nodeCap, maxD2: d2Cap, maxP2Nodes: 80000 });
+      if (res.moves && res.moves.length < bestLen) {
+        let m = v.inv ? invertMoves(res.moves) : res.moves;
+        m = unmapMoves(m, v.rot);
+        if (isValidSolution(rawCube, m)) {
+          bestMoves = m;
+          bestLen = m.length;
+          break; // Found optimal for targetL, move immediately to next cube!
+        }
+      }
     }
   }
 
-  // Pass 4: Fallback if still unsolved
   if (!bestMoves) {
-    const res = solve(c0, { maxLength: 24, nodes: 3000000, minTarget: 18, maxD2: 14, maxP2Nodes: 300000 });
-    accept(res.moves, 0, false);
+    const res = solve(c0, { maxLength: 23, nodes: 3000000, maxD2: 14, maxP2Nodes: 250000 });
+    if (res.moves && isValidSolution(rawCube, res.moves)) bestMoves = res.moves;
   }
 
   return bestMoves ?? [];
