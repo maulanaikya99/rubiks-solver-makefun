@@ -9,10 +9,10 @@ const INV_ROT_FACE = [2, 0, 1, 5, 3, 4];
 
 // Cubie representation of the 120-degree URF-DBL rotation (maps old position -> new position)
 const S_URF = new Cube({
-  cp: [0, 4, 5, 1, 3, 7, 6, 2],
-  co: [2, 1, 2, 1, 1, 2, 1, 2],
-  ep: [1, 8, 9, 2, 11, 4, 5, 10, 0, 3, 7, 6],
-  eo: [0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1],
+  cp: [0, 3, 7, 4, 1, 2, 6, 5],
+  co: [0, 2, 0, 2, 2, 0, 2, 0],
+  ep: [8, 0, 11, 4, 9, 2, 10, 6, 1, 3, 7, 5],
+  eo: [1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0],
 });
 
 function invertCube(c: Cube): Cube {
