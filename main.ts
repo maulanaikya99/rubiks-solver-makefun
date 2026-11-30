@@ -89,18 +89,27 @@ function solveOptimal(rawCube: Cube): number[] {
     }
   };
 
-  // Pass 1: Fast sweep across all 6 views (250k nodes each)
+  // Pass 1: Low-Phase2 sweep (maxD2=4, 1.5M nodes/view) - finds optimal 14-17 move solutions fast
   for (const v of views) {
     if (bestLen <= 14) break;
-    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 250000, minTarget: 14 });
+    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 1500000, minTarget: 14, maxD2: 4 });
     tryAccept(res.moves, v);
   }
 
-  // Pass 2: Deep sweep across all 6 views (3.5M nodes each) to crush length down to 14-16
+  // Pass 2: Medium-Phase2 sweep (maxD2=7, 2.5M nodes/view) - catches remaining <=17 solutions
   for (const v of views) {
-    if (bestLen <= 14) break;
-    const res = solve(v.cube, { maxLength: bestLen - 1, nodes: 3500000, minTarget: 14 });
+    if (bestLen <= 15) break;
+    const res = solve(v.cube, { maxLength: Math.min(19, bestLen - 1), nodes: 2500000, minTarget: 15, maxD2: 7 });
     tryAccept(res.moves, v);
+  }
+
+  // Pass 3: Unrestricted Phase2 sweep if still > 18
+  if (bestLen > 18) {
+    for (const v of views) {
+      if (bestLen <= 17) break;
+      const res = solve(v.cube, { maxLength: bestLen - 1, nodes: 2000000, minTarget: 17, maxD2: 14 });
+      tryAccept(res.moves, v);
+    }
   }
 
   // Fallback guarantee: never leave any instance unsolved

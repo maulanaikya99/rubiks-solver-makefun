@@ -275,7 +275,7 @@ export function initTables() {
   T.ready = true;
 }
 
-export function solve(cube, { maxLength = 20, nodes = 3000000, minTarget = 14 } = {}) {
+export function solve(cube, { maxLength = 20, nodes = 3000000, minTarget = 14, maxD2 = 18 } = {}) {
   initTables();
   const flip0 = COORD.flip.get(cube);
   const twist0 = COORD.twist.get(cube);
@@ -344,7 +344,8 @@ export function solve(cube, { maxLength = 20, nodes = 3000000, minTarget = 14 } 
     const d1a = tUrDf[(N_SLICE2 * urtodf + frtobr) * 2 + parity];
     const d1b = tUrfDlf[(N_SLICE2 * urftodlf + frtobr) * 2 + parity];
     const d2min = d1a > d1b ? d1a : d1b;
-    for (let d2 = d2min; d1 + d2 < bestLen; d2++) {
+    const d2Limit = Math.min(bestLen - d1 - 1, maxD2);
+    for (let d2 = d2min; d2 <= d2Limit; d2++) {
       if (phase2(d1, d2, urtodf, urftodlf, frtobr, parity, last)) {
         best = Array.from(path.subarray(0, d1 + d2));
         bestLen = d1 + d2;
