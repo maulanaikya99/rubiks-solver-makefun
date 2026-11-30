@@ -280,8 +280,7 @@ export function initTables() {
   T.ready = true;
 }
 
-// Kociemba true Total-Length Iterative Deepening (searches L = h0..maxLength, testing d2 = L - d1 ONLY!)
-export function solve(cube, { maxLength = 18, nodes = 3000000, maxD2 = 10, maxP2Nodes = 120000 } = {}) {
+export function solve(cube, { maxLength = 22, nodes = 3000000, minTarget = 14, maxD2 = 10, maxP2Nodes = 150000, minD1 = 0 } = {}) {
   initTables();
   const flip0 = COORD.flip.get(cube);
   const twist0 = COORD.twist.get(cube);
@@ -294,10 +293,10 @@ export function solve(cube, { maxLength = 18, nodes = 3000000, maxD2 = 10, maxP2
 
   const path = new Int8Array(64);
   let best = null;
+  let bestLen = maxLength + 1;
   let spent = 0;
   let p2Spent = 0;
   let stop = false;
-  let targetLen = 0;
 
   const tFlip = T.sliceFlip;
   const tTwist = T.sliceTwist;
@@ -312,11 +311,6 @@ export function solve(cube, { maxLength = 18, nodes = 3000000, maxD2 = 10, maxP2
   const mUrUl = T.URtoUL;
   const mUbDf = T.UBtoDF;
   const mMerge = T.merge;
-
-  const h1_0 = tFlip[N_SLICE1 * flip0 + slice0];
-  const h2_0 = tTwist[N_SLICE1 * twist0 + slice0];
-  const h3_0 = tTwistFlip[N_FLIP * twist0 + flip0];
-  const h0 = Math.max(h1_0, h2_0, h3_0);
 
   function phase2(depth, togo, urtodf, urftodlf, frtobr, parity, last) {
     if (++p2Spent > maxP2Nodes) return false;
@@ -340,8 +334,8 @@ export function solve(cube, { maxLength = 18, nodes = 3000000, maxD2 = 10, maxP2
   }
 
   function startPhase2(d1) {
-    const d2 = targetLen - d1;
-    if (d2 < 0 || d2 > maxD2) return false;
+    const limitD2 = Math.min(maxD2, bestLen - 1 - d1);
+    if (limitD2 < 0) return false;
     let urftodlf = urftodlf0;
     let frtobr = frtobr0;
     let parity = parity0;
@@ -359,13 +353,17 @@ export function solve(cube, { maxLength = 18, nodes = 3000000, maxD2 = 10, maxP2
     const d1a = tUrDf[(N_SLICE2 * urtodf + frtobr) * 2 + parity];
     const d1b = tUrfDlf[(N_SLICE2 * urftodlf + frtobr) * 2 + parity];
     const h = d1a > d1b ? d1a : d1b;
-    if (h > d2) return false;
+    if (h > limitD2) return false;
     const last = d1 === 0 ? 6 : (path[d1 - 1] / 3) | 0;
     p2Spent = 0;
-    if (phase2(d1, d2, urtodf, urftodlf, frtobr, parity, last)) {
-      best = Array.from(path.subarray(0, targetLen));
-      stop = true;
-      return true;
+    for (let d2 = h; d2 <= limitD2; d2++) {
+      if (phase2(d1, d2, urtodf, urftodlf, frtobr, parity, last)) {
+        bestLen = d1 + d2;
+        best = Array.from(path.subarray(0, bestLen));
+        if (bestLen <= minTarget) stop = true;
+        return true;
+      }
+      if (stop) return false;
     }
     return false;
   }
@@ -382,7 +380,10 @@ export function solve(cube, { maxLength = 18, nodes = 3000000, maxD2 = 10, maxP2
     if (h3 > h) h = h3;
     if (h > togo) return false;
     if (togo === 0) {
-      if (h === 0 && (depth === 0 || !IN_MOVES2[path[depth - 1]])) return startPhase2(depth);
+      if (h === 0 && (depth === 0 || !IN_MOVES2[path[depth - 1]])) {
+        startPhase2(depth);
+        return stop;
+      }
       return false;
     }
     const next = NEXT1[last];
@@ -396,13 +397,8 @@ export function solve(cube, { maxLength = 18, nodes = 3000000, maxD2 = 10, maxP2
     return false;
   }
 
-  for (targetLen = h0; targetLen <= maxLength && !best; targetLen++) {
-    spent = 0;
-    stop = false;
-    const minD1 = Math.max(h0, targetLen - maxD2);
-    for (let d1 = minD1; d1 <= targetLen && !stop; d1++) {
-      if (phase1(0, d1, flip0, twist0, slice0, 6)) break;
-    }
+  for (let d1 = minD1; d1 < bestLen && !stop; d1++) {
+    phase1(0, d1, flip0, twist0, slice0, 6);
   }
   return { moves: best };
 }
