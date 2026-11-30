@@ -11,17 +11,18 @@ function rotateFacelets(s: string): string {
   // Rotate whole cube around URF-DBL diagonal: U->R, R->F, F->U, D->L, L->B, B->D
   const rot90CW = (f: string) => f[6] + f[3] + f[0] + f[7] + f[4] + f[1] + f[8] + f[5] + f[2];
   const rot90CCW = (f: string) => f[2] + f[5] + f[8] + f[1] + f[4] + f[7] + f[0] + f[3] + f[6];
+  const rot180 = (f: string) => f[8] + f[7] + f[6] + f[5] + f[4] + f[3] + f[2] + f[1] + f[0];
   const mapColor = (ch: string) => FACES[ROT_FACE[FACES.indexOf(ch)]];
   const recolor = (str: string) => str.split('').map(mapColor).join('');
 
   const U = s.slice(0, 9), R = s.slice(9, 18), F = s.slice(18, 27);
   const D = s.slice(27, 36), L = s.slice(36, 45), B = s.slice(45, 54);
 
-  const nU = rot90CCW(F);
-  const nR = rot90CCW(U);
+  const nU = rot90CW(F);
+  const nR = rot180(U);
   const nF = rot90CW(R);
   const nD = rot90CW(B);
-  const nL = rot90CW(D);
+  const nL = rot90CCW(D);
   const nB = rot90CCW(L);
 
   return recolor(nU + nR + nF + nD + nL + nB);
