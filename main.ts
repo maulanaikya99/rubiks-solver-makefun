@@ -1,7 +1,5 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
-import { fileURLToPath } from 'node:url';
 import { BASIC, Cube, moveName } from './cube.mjs';
 import { initTables, solve } from './twophase.mjs';
 
@@ -62,15 +60,24 @@ function isValidSolution(rawCube: Cube, moves: number[]): boolean {
   return rawCube.clone().apply(moves).isSolved();
 }
 
-function solveView(rawCube: Cube, rot: number, inv: boolean): number[] | null {
-  let c = rawCube;
-  for (let r = 0; r < rot; r++) c = mul(mul(S_URF_INV, c), S_URF);
-  if (inv) c = invertCube(c);
+function solveBest(rawCube: Cube): number[] {
+  const c0 = rawCube;
+  const c1 = mul(mul(S_URF_INV, c0), S_URF);
+  const c2 = mul(mul(S_URF_INV, c1), S_URF);
+
+  const views = [
+    { cube: c0, rot: 0, inv: false },
+    { cube: invertCube(c0), rot: 0, inv: true },
+    { cube: c1, rot: 1, inv: false },
+    { cube: invertCube(c1), rot: 1, inv: true },
+    { cube: c2, rot: 2, inv: false },
+    { cube: invertCube(c2), rot: 2, inv: true },
+  ];
 
   let bestMoves: number[] | null = null;
   let bestLen = 23;
 
-  const accept = (raw: number[] | null) => {
+  const accept = (raw: number[] | null, rot: number, inv: boolean) => {
     if (!raw || raw.length >= bestLen) return;
     let m = inv ? invertMoves(raw) : raw;
     m = unmapMoves(m, rot);
@@ -80,78 +87,46 @@ function solveView(rawCube: Cube, rot: number, inv: boolean): number[] | null {
     }
   };
 
-  // Pass 1: Low-Phase2 sweep (maxD2=5, 2.5M nodes) -> fast optimal <=16 search
-  const r1 = solve(c, { maxLength: 17, nodes: 2500000, minTarget: 14, maxD2: 5, maxP2Nodes: 100000 });
-  accept(r1.moves);
-
-  // Pass 2: Deep balanced sweep (maxD2=8, 12M nodes) -> reaches d1=11-12 without Phase-2 hijacking
-  if (bestLen > 15) {
-    const r2 = solve(c, { maxLength: Math.min(18, bestLen - 1), nodes: 12000000, minTarget: 15, maxD2: 8, maxP2Nodes: 180000 });
-    accept(r2.moves);
+  // Pass 1: Fast shallow Phase-2 across all 6 views (6 * 600k = 3.6M max nodes/cube)
+  for (const v of views) {
+    if (bestLen <= 14) break;
+    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 600000, minTarget: 14, maxD2: 5, maxP2Nodes: 50000 });
+    accept(res.moves, v.rot, v.inv);
   }
 
-  // Pass 3: Extra push ONLY for stubborn cubes still > 17 moves (focused budget on hard instances)
+  // Pass 2: Medium depth across all 6 views (6 * 1.4M = 8.4M max nodes/cube)
+  for (const v of views) {
+    if (bestLen <= 15) break;
+    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 1400000, minTarget: 15, maxD2: 8, maxP2Nodes: 100000 });
+    accept(res.moves, v.rot, v.inv);
+  }
+
+  // Pass 3: Focused deeper search ONLY if still > 17 moves
   if (bestLen > 17) {
-    const r3 = solve(c, { maxLength: bestLen - 1, nodes: 10000000, minTarget: 16, maxD2: 12, maxP2Nodes: 350000 });
-    accept(r3.moves);
+    for (const v of views) {
+      if (bestLen <= 16) break;
+      const res = solve(v.cube, { maxLength: bestLen - 1, nodes: 1600000, minTarget: 16, maxD2: 11, maxP2Nodes: 150000 });
+      accept(res.moves, v.rot, v.inv);
+    }
   }
 
-  return bestMoves;
+  // Pass 4: Fallback if still unsolved
+  if (!bestMoves) {
+    const res = solve(c0, { maxLength: 24, nodes: 3000000, minTarget: 18, maxD2: 14, maxP2Nodes: 300000 });
+    accept(res.moves, 0, false);
+  }
+
+  return bestMoves ?? [];
 }
 
-if (!isMainThread) {
-  initTables();
-  const { rot, inv } = workerData as { rot: number; inv: boolean };
-  parentPort!.on('message', (msg: { id: string; facelets: string }) => {
-    const rawCube = Cube.fromFacelets(msg.facelets)!;
-    const moves = solveView(rawCube, rot, inv);
-    parentPort!.postMessage({ id: msg.id, moves });
-  });
-} else {
-  const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
-  const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-  const selfUrl = fileURLToPath(import.meta.url);
-
-  const specs = [
-    { rot: 0, inv: false },
-    { rot: 0, inv: true },
-    { rot: 1, inv: false },
-    { rot: 1, inv: true },
-    { rot: 2, inv: false },
-    { rot: 2, inv: true },
-  ];
-  const workers = specs.map((s) => new Worker(selfUrl, { workerData: s }));
-
-  const solveAll = async () => {
-    const ids = readdirSync(I).sort();
-    for (const id of ids) {
-      const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
-      const rawCube = Cube.fromFacelets(facelets);
-      if (rawCube === null) throw new Error(`${id}/cube.txt names no cube`);
-
-      const results = await Promise.all(
-        workers.map(
-          (w) =>
-            new Promise<number[] | null>((resolve) => {
-              w.once('message', (msg: { id: string; moves: number[] | null }) => resolve(msg.moves));
-              w.postMessage({ id, facelets });
-            })
-        )
-      );
-
-      let best: number[] | null = null;
-      for (const m of results) {
-        if (m && isValidSolution(rawCube, m)) {
-          if (!best || m.length < best.length) best = m;
-        }
-      }
-      if (!best) best = [];
-
-      mkdirSync(join(O, id), { recursive: true });
-      writeFileSync(join(O, id, 'solution.txt'), best.map(moveName).join(' ') + '\n');
-    }
-    await Promise.all(workers.map((w) => w.terminate()));
-  };
-
-  await solveAll();
+const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
+const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+initTables();
+for (const id of readdirSync(I).sort()) {
+  const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
+  const rawCube = Cube.fromFacelets(facelets);
+  if (rawCube === null) throw new Error(`${id}/cube.txt names no cube`);
+  const moves = solveBest(rawCube);
+  mkdirSync(join(O, id), { recursive: true });
+  writeFileSync(join(O, id, 'solution.txt'), moves.map(moveName).join(' ') + '\n');
 }
