@@ -97,7 +97,7 @@ function solveBest(rawCube: Cube): number[] {
   // Pass 2: Medium Phase-2 across all 6 views
   for (const v of views) {
     if (bestLen <= 15) break;
-    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 3500000, minTarget: 15, maxD2: 8, maxP2Nodes: 120000 });
+    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 5500000, minTarget: 15, maxD2: 8, maxP2Nodes: 150000 });
     accept(res.moves, v.rot, v.inv);
   }
 
@@ -105,7 +105,7 @@ function solveBest(rawCube: Cube): number[] {
   if (bestLen > 16) {
     for (const v of views) {
       if (bestLen <= 16) break;
-      const res = solve(v.cube, { maxLength: bestLen - 1, nodes: 4500000, minTarget: 16, maxD2: 11, maxP2Nodes: 200000 });
+      const res = solve(v.cube, { maxLength: bestLen - 1, nodes: 7500000, minTarget: 16, maxD2: 11, maxP2Nodes: 240000 });
       accept(res.moves, v.rot, v.inv);
     }
   }

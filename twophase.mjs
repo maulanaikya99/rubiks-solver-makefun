@@ -225,6 +225,12 @@ export function initTables() {
   T.twist = moveTable(true, 'twist', N_TWIST);
   T.flip = moveTable(false, 'flip', N_FLIP);
   T.FRtoBR = moveTable(false, 'FRtoBR', N_FRtoBR);
+  T.sliceMove = new Int16Array(N_SLICE1 * 18);
+  for (let s = 0; s < N_SLICE1; s++) {
+    for (let m = 0; m < 18; m++) {
+      T.sliceMove[s * 18 + m] = (T.FRtoBR[s * 24 * 18 + m] / 24) | 0;
+    }
+  }
   T.URFtoDLF = moveTable(true, 'URFtoDLF', N_URFtoDLF);
   T.URtoDF = moveTable(false, 'URtoDF', N_URtoDF);
   T.URtoUL = moveTable(false, 'URtoUL', N_URtoUL);
@@ -306,6 +312,7 @@ export function solve(cube, { maxLength = 22, nodes = 3000000, minTarget = 14, m
   const mFlip = T.flip;
   const mTwist = T.twist;
   const mFrBr = T.FRtoBR;
+  const mSlice = T.sliceMove;
   const mUrDf = T.URtoDF;
   const mUrfDlf = T.URFtoDLF;
   const mUrUl = T.URtoUL;
@@ -391,7 +398,7 @@ export function solve(cube, { maxLength = 22, nodes = 3000000, minTarget = 14, m
       const m = next[k];
       if (togo === 1 && IN_MOVES2[m]) continue;
       path[depth] = m;
-      if (phase1(depth + 1, togo - 1, mFlip[flip * 18 + m], mTwist[twist * 18 + m], (mFrBr[slice * 24 * 18 + m] / 24) | 0, (m / 3) | 0)) return true;
+      if (phase1(depth + 1, togo - 1, mFlip[flip * 18 + m], mTwist[twist * 18 + m], mSlice[slice * 18 + m], (m / 3) | 0)) return true;
       if (stop) return false;
     }
     return false;
