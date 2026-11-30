@@ -380,6 +380,7 @@ export function solve(cube, { maxLength = 20, nodes = 3000000, minTarget = 14, m
     const next = NEXT1[last];
     for (let k = 0; k < next.length; k++) {
       const m = next[k];
+      if (togo === 1 && IN_MOVES2[m]) continue;
       path[depth] = m;
       phase1(depth + 1, togo - 1, mFlip[flip * 18 + m], mTwist[twist * 18 + m], (mFrBr[slice * 24 * 18 + m] / 24) | 0, (m / 3) | 0);
       if (stop) return;

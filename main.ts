@@ -62,18 +62,15 @@ function isValidSolution(rawCube: Cube, moves: number[]): boolean {
   return rawCube.clone().apply(moves).isSolved();
 }
 
-function solveAxis(rawCube: Cube, rot: number): number[] | null {
+function solveView(rawCube: Cube, rot: number, inv: boolean): number[] | null {
   let c = rawCube;
   for (let r = 0; r < rot; r++) c = mul(mul(S_URF_INV, c), S_URF);
-  const views = [
-    { cube: c, inv: false },
-    { cube: invertCube(c), inv: true },
-  ];
+  if (inv) c = invertCube(c);
 
   let bestMoves: number[] | null = null;
   let bestLen = 23;
 
-  const accept = (raw: number[] | null, inv: boolean) => {
+  const accept = (raw: number[] | null) => {
     if (!raw || raw.length >= bestLen) return;
     let m = inv ? invertMoves(raw) : raw;
     m = unmapMoves(m, rot);
@@ -83,21 +80,20 @@ function solveAxis(rawCube: Cube, rot: number): number[] | null {
     }
   };
 
-  for (const v of views) {
-    if (bestLen <= 14) break;
-    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 1500000, minTarget: 14, maxD2: 5 });
-    accept(res.moves, v.inv);
+  // Pass 1: Low-Phase2 sweep (maxD2=5, 2.5M nodes) -> catches short Phase-2 solutions quickly
+  const r1 = solve(c, { maxLength: 17, nodes: 2500000, minTarget: 14, maxD2: 5 });
+  accept(r1.moves);
+
+  // Pass 2: Deep balanced sweep (maxD2=9, 14M nodes) -> explores deeper Phase-1 + Phase-2
+  if (bestLen > 14) {
+    const r2 = solve(c, { maxLength: Math.min(18, bestLen - 1), nodes: 14000000, minTarget: 14, maxD2: 9 });
+    accept(r2.moves);
   }
 
-  for (const v of views) {
-    if (bestLen <= 14) break;
-    const res = solve(v.cube, { maxLength: Math.min(19, bestLen - 1), nodes: 6500000, minTarget: 14, maxD2: 8 });
-    accept(res.moves, v.inv);
-  }
-
+  // Pass 3: Unrestricted fallback if still > 18
   if (bestLen > 18) {
-    const res = solve(views[0].cube, { maxLength: bestLen - 1, nodes: 3000000, minTarget: 17, maxD2: 14 });
-    accept(res.moves, false);
+    const r3 = solve(c, { maxLength: bestLen - 1, nodes: 4000000, minTarget: 17, maxD2: 14 });
+    accept(r3.moves);
   }
 
   return bestMoves;
@@ -105,10 +101,10 @@ function solveAxis(rawCube: Cube, rot: number): number[] | null {
 
 if (!isMainThread) {
   initTables();
-  const rot = workerData.rot as number;
+  const { rot, inv } = workerData as { rot: number; inv: boolean };
   parentPort!.on('message', (msg: { id: string; facelets: string }) => {
     const rawCube = Cube.fromFacelets(msg.facelets)!;
-    const moves = solveAxis(rawCube, rot);
+    const moves = solveView(rawCube, rot, inv);
     parentPort!.postMessage({ id: msg.id, moves });
   });
 } else {
@@ -116,7 +112,15 @@ if (!isMainThread) {
   const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
   const selfUrl = fileURLToPath(import.meta.url);
 
-  const workers = [0, 1, 2].map((rot) => new Worker(selfUrl, { workerData: { rot } }));
+  const specs = [
+    { rot: 0, inv: false },
+    { rot: 0, inv: true },
+    { rot: 1, inv: false },
+    { rot: 1, inv: true },
+    { rot: 2, inv: false },
+    { rot: 2, inv: true },
+  ];
+  const workers = specs.map((s) => new Worker(selfUrl, { workerData: s }));
 
   const solveAll = async () => {
     const ids = readdirSync(I).sort();
