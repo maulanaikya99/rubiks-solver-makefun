@@ -89,17 +89,17 @@ function solveOptimal(rawCube: Cube): number[] {
     }
   };
 
-  // Pass 1: Low-Phase2 sweep (maxD2=4, 1.5M nodes/view) - finds optimal 14-17 move solutions fast
+  // Pass 1: Balanced sweep (maxD2=6, 2M nodes/view) - catches 14-17 move solutions quickly
   for (const v of views) {
     if (bestLen <= 14) break;
-    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 1500000, minTarget: 14, maxD2: 4 });
+    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 2000000, minTarget: 14, maxD2: 6 });
     tryAccept(res.moves, v);
   }
 
-  // Pass 2: Medium-Phase2 sweep (maxD2=7, 2.5M nodes/view) - catches remaining <=17 solutions
+  // Pass 2: Deep sweep (maxD2=9, 10M nodes/view) - pushes 18-21 move solutions down to 15-17
   for (const v of views) {
     if (bestLen <= 15) break;
-    const res = solve(v.cube, { maxLength: Math.min(19, bestLen - 1), nodes: 2500000, minTarget: 15, maxD2: 7 });
+    const res = solve(v.cube, { maxLength: Math.min(19, bestLen - 1), nodes: 10000000, minTarget: 15, maxD2: 9 });
     tryAccept(res.moves, v);
   }
 
