@@ -17,12 +17,12 @@ function rotateFacelets(s: string): string {
   const U = s.slice(0, 9), R = s.slice(9, 18), F = s.slice(18, 27);
   const D = s.slice(27, 36), L = s.slice(36, 45), B = s.slice(45, 54);
 
-  const nU = rot90CW(F);
-  const nR = rot90CW(U);
-  const nF = rot90CCW(R);
-  const nD = rot90CCW(B);
-  const nL = rot90CCW(D);
-  const nB = rot90CW(L);
+  const nU = rot90CCW(F);
+  const nR = rot90CCW(U);
+  const nF = rot90CW(R);
+  const nD = rot90CW(B);
+  const nL = rot90CW(D);
+  const nB = rot90CCW(L);
 
   return recolor(nU + nR + nF + nD + nL + nB);
 }
