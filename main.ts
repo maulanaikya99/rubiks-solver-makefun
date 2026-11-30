@@ -1,9 +1,9 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BASIC, Cube, moveName } from './cube.mjs';
+import { initOptimalTables, solveExactIDA } from './optimal.mjs';
 import { initTables, solve } from './twophase.mjs';
 
-// 120-degree whole-cube rotation around URF-DBL axis: U->R, R->F, F->U, D->L, L->B, B->D
 const ROT_FACE = [1, 2, 0, 4, 5, 3];
 const INV_ROT_FACE = [2, 0, 1, 5, 3, 4];
 
@@ -33,7 +33,6 @@ function mul(a: Cube, b: Cube): Cube {
   return a.clone().cornerMultiply(b).edgeMultiply(b);
 }
 
-// Verify rotation direction dynamically so unmapMoves is guaranteed 100% consistent
 const TEST_C1 = mul(mul(S_URF_INV, new Cube(BASIC[0])), S_URF);
 const FORWARD_UNMAP = TEST_C1.cp.join() === BASIC[ROT_FACE[0]].cp.join();
 
@@ -63,13 +62,41 @@ function isValidSolution(rawCube: Cube, moves: number[]): boolean {
 }
 
 function solveOptimal(rawCube: Cube): number[] {
-  const c0 = rawCube;
-  const c1 = mul(mul(S_URF_INV, c0), S_URF);
-  const c2 = mul(mul(S_URF_INV, c1), S_URF);
+  const inv0 = invertCube(rawCube);
 
-  const views: { cube: Cube; rot: number; inv: boolean }[] = [
-    { cube: c0, rot: 0, inv: false },
-    { cube: invertCube(c0), rot: 0, inv: true },
+  // Stage 1: Exact Optimal IDA* (God's Algorithm) on forward and inverse cube up to depth 16
+  for (const [d, budget] of [
+    [14, 1500000],
+    [15, 2500000],
+    [16, 4500000],
+  ] as const) {
+    const fwd = solveExactIDA(rawCube, { maxDepth: d, nodeLimit: budget });
+    if (fwd.moves && isValidSolution(rawCube, fwd.moves)) return fwd.moves;
+
+    const bwd = solveExactIDA(inv0, { maxDepth: d, nodeLimit: budget });
+    if (bwd.moves) {
+      const m = invertMoves(bwd.moves);
+      if (isValidSolution(rawCube, m)) return m;
+    }
+  }
+
+  // Stage 2: Depth 17 exact check before falling back to 6-view Two-Phase
+  const fwd17 = solveExactIDA(rawCube, { maxDepth: 17, nodeLimit: 4000000 });
+  if (fwd17.moves && isValidSolution(rawCube, fwd17.moves)) return fwd17.moves;
+
+  const bwd17 = solveExactIDA(inv0, { maxDepth: 17, nodeLimit: 4000000 });
+  if (bwd17.moves) {
+    const m = invertMoves(bwd17.moves);
+    if (isValidSolution(rawCube, m)) return m;
+  }
+
+  // Stage 3: 6-view Two-Phase fallback for L=18 hard scrambles
+  initTables();
+  const c1 = mul(mul(S_URF_INV, rawCube), S_URF);
+  const c2 = mul(mul(S_URF_INV, c1), S_URF);
+  const views = [
+    { cube: rawCube, rot: 0, inv: false },
+    { cube: inv0, rot: 0, inv: true },
     { cube: c1, rot: 1, inv: false },
     { cube: invertCube(c1), rot: 1, inv: true },
     { cube: c2, rot: 2, inv: false },
@@ -77,49 +104,24 @@ function solveOptimal(rawCube: Cube): number[] {
   ];
 
   let bestMoves: number[] | null = null;
-  let bestLen = 21;
+  let bestLen = 22;
 
-  const tryAccept = (raw: number[] | null, v: { rot: number; inv: boolean }) => {
-    if (!raw || raw.length >= bestLen) return;
-    let m = v.inv ? invertMoves(raw) : raw;
-    m = unmapMoves(m, v.rot);
-    if (isValidSolution(rawCube, m)) {
-      bestMoves = m;
-      bestLen = m.length;
-    }
-  };
-
-  // Pass 1: Balanced sweep (maxD2=6, 2M nodes/view) - catches 14-17 move solutions quickly
   for (const v of views) {
-    if (bestLen <= 14) break;
-    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 2000000, minTarget: 14, maxD2: 6 });
-    tryAccept(res.moves, v);
-  }
-
-  // Pass 2: Deep sweep (maxD2=9, 10M nodes/view) - pushes 18-21 move solutions down to 15-17
-  for (const v of views) {
-    if (bestLen <= 15) break;
-    const res = solve(v.cube, { maxLength: Math.min(19, bestLen - 1), nodes: 10000000, minTarget: 15, maxD2: 9 });
-    tryAccept(res.moves, v);
-  }
-
-  // Pass 3: Unrestricted Phase2 sweep if still > 18
-  if (bestLen > 18) {
-    for (const v of views) {
-      if (bestLen <= 17) break;
-      const res = solve(v.cube, { maxLength: bestLen - 1, nodes: 2000000, minTarget: 17, maxD2: 14 });
-      tryAccept(res.moves, v);
+    if (bestLen <= 16) break;
+    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 1500000, minTarget: 16, maxD2: 7 });
+    if (res.moves && res.moves.length < bestLen) {
+      let m = v.inv ? invertMoves(res.moves) : res.moves;
+      m = unmapMoves(m, v.rot);
+      if (isValidSolution(rawCube, m)) {
+        bestMoves = m;
+        bestLen = m.length;
+      }
     }
   }
 
-  // Fallback guarantee: never leave any instance unsolved
   if (!bestMoves) {
-    const res = solve(c0, { maxLength: 24, nodes: 8000000, minTarget: 18 });
-    if (res.moves && isValidSolution(rawCube, res.moves)) {
-      bestMoves = res.moves;
-    } else {
-      bestMoves = [];
-    }
+    const res = solve(rawCube, { maxLength: 24, nodes: 5000000, minTarget: 18, maxD2: 14 });
+    bestMoves = res.moves && isValidSolution(rawCube, res.moves) ? res.moves : [];
   }
 
   return bestMoves;
@@ -127,7 +129,7 @@ function solveOptimal(rawCube: Cube): number[] {
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-initTables();
+initOptimalTables();
 for (const id of readdirSync(I).sort()) {
   const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
   const rawCube = Cube.fromFacelets(facelets);
