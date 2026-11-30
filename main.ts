@@ -80,19 +80,19 @@ function solveView(rawCube: Cube, rot: number, inv: boolean): number[] | null {
     }
   };
 
-  // Pass 1: Low-Phase2 sweep (maxD2=5, 2.5M nodes) -> catches short Phase-2 solutions quickly
-  const r1 = solve(c, { maxLength: 17, nodes: 2500000, minTarget: 14, maxD2: 5 });
+  // Pass 1: Low-Phase2 sweep (maxD2=5, 2.5M nodes) -> fast optimal <=16 search
+  const r1 = solve(c, { maxLength: 17, nodes: 2500000, minTarget: 14, maxD2: 5, maxP2Nodes: 100000 });
   accept(r1.moves);
 
-  // Pass 2: Deep balanced sweep (maxD2=9, 14M nodes) -> explores deeper Phase-1 + Phase-2
-  if (bestLen > 14) {
-    const r2 = solve(c, { maxLength: Math.min(18, bestLen - 1), nodes: 14000000, minTarget: 14, maxD2: 9 });
+  // Pass 2: Deep balanced sweep (maxD2=8, 12M nodes) -> reaches d1=11-12 without Phase-2 hijacking
+  if (bestLen > 15) {
+    const r2 = solve(c, { maxLength: Math.min(18, bestLen - 1), nodes: 12000000, minTarget: 15, maxD2: 8, maxP2Nodes: 180000 });
     accept(r2.moves);
   }
 
-  // Pass 3: Unrestricted fallback if still > 18
-  if (bestLen > 18) {
-    const r3 = solve(c, { maxLength: bestLen - 1, nodes: 4000000, minTarget: 17, maxD2: 14 });
+  // Pass 3: Extra push ONLY for stubborn cubes still > 17 moves (focused budget on hard instances)
+  if (bestLen > 17) {
+    const r3 = solve(c, { maxLength: bestLen - 1, nodes: 10000000, minTarget: 16, maxD2: 12, maxP2Nodes: 350000 });
     accept(r3.moves);
   }
 
