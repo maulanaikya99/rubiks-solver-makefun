@@ -260,6 +260,11 @@ export function initTables() {
     const flip = (i / N_SLICE1) | 0;
     return T.flip[flip * 18 + m] * N_SLICE1 + ((T.FRtoBR[slice * 24 * 18 + m] / 24) | 0);
   });
+  T.twistFlip = pruningTable(N_TWIST * N_FLIP, all, (i, m) => {
+    const flip = i % N_FLIP;
+    const twist = (i / N_FLIP) | 0;
+    return T.twist[twist * 18 + m] * N_FLIP + T.flip[flip * 18 + m];
+  });
   T.sliceURFtoDLFParity = pruningTable(N_SLICE2 * N_URFtoDLF * N_PARITY, MOVES2, (i, m) => {
     const parity = i % 2;
     const slice = ((i / 2) | 0) % N_SLICE2;
@@ -275,7 +280,7 @@ export function initTables() {
   T.ready = true;
 }
 
-export function solve(cube, { maxLength = 20, nodes = 3000000, minTarget = 14, maxD2 = 18 } = {}) {
+export function solve(cube, { maxLength = 20, nodes = 3000000, minTarget = 14, maxD2 = 10 } = {}) {
   initTables();
   const flip0 = COORD.flip.get(cube);
   const twist0 = COORD.twist.get(cube);
@@ -294,6 +299,7 @@ export function solve(cube, { maxLength = 20, nodes = 3000000, minTarget = 14, m
 
   const tFlip = T.sliceFlip;
   const tTwist = T.sliceTwist;
+  const tTwistFlip = T.twistFlip;
   const tUrDf = T.sliceURtoDFParity;
   const tUrfDlf = T.sliceURFtoDLFParity;
   const mFlip = T.flip;
@@ -363,7 +369,9 @@ export function solve(cube, { maxLength = 20, nodes = 3000000, minTarget = 14, m
     }
     const h1 = tFlip[N_SLICE1 * flip + slice];
     const h2 = tTwist[N_SLICE1 * twist + slice];
-    const h = h1 > h2 ? h1 : h2;
+    const h3 = tTwistFlip[N_FLIP * twist + flip];
+    let h = h1 > h2 ? h1 : h2;
+    if (h3 > h) h = h3;
     if (h > togo) return;
     if (togo === 0) {
       if (h === 0 && (depth === 0 || !IN_MOVES2[path[depth - 1]])) startPhase2(depth);

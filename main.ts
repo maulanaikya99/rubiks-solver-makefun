@@ -1,7 +1,8 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
+import { fileURLToPath } from 'node:url';
 import { BASIC, Cube, moveName } from './cube.mjs';
-import { initOptimalTables, solveExactIDA } from './optimal.mjs';
 import { initTables, solve } from './twophase.mjs';
 
 const ROT_FACE = [1, 2, 0, 4, 5, 3];
@@ -61,80 +62,92 @@ function isValidSolution(rawCube: Cube, moves: number[]): boolean {
   return rawCube.clone().apply(moves).isSolved();
 }
 
-function solveOptimal(rawCube: Cube): number[] {
-  const inv0 = invertCube(rawCube);
-
-  // Stage 1: Exact Optimal IDA* with 4-ply MitM (reaches depth 16 at search depth 12!)
-  for (const [d, budget] of [
-    [14, 150000],
-    [15, 350000],
-    [16, 750000],
-  ] as const) {
-    const fwd = solveExactIDA(rawCube, { maxDepth: d, nodeLimit: budget });
-    if (fwd.moves && isValidSolution(rawCube, fwd.moves)) return fwd.moves;
-
-    const bwd = solveExactIDA(inv0, { maxDepth: d, nodeLimit: budget });
-    if (bwd.moves) {
-      const m = invertMoves(bwd.moves);
-      if (isValidSolution(rawCube, m)) return m;
-    }
-  }
-
-  // Stage 2: Depth 17 exact check (search depth 13)
-  const fwd17 = solveExactIDA(rawCube, { maxDepth: 17, nodeLimit: 900000 });
-  if (fwd17.moves && isValidSolution(rawCube, fwd17.moves)) return fwd17.moves;
-
-  const bwd17 = solveExactIDA(inv0, { maxDepth: 17, nodeLimit: 900000 });
-  if (bwd17.moves) {
-    const m = invertMoves(bwd17.moves);
-    if (isValidSolution(rawCube, m)) return m;
-  }
-
-  // Stage 3: 6-view Two-Phase fallback for L=18 hard scrambles
-  initTables();
-  const c1 = mul(mul(S_URF_INV, rawCube), S_URF);
-  const c2 = mul(mul(S_URF_INV, c1), S_URF);
+function solveAxis(rawCube: Cube, rot: number): number[] | null {
+  let c = rawCube;
+  for (let r = 0; r < rot; r++) c = mul(mul(S_URF_INV, c), S_URF);
   const views = [
-    { cube: rawCube, rot: 0, inv: false },
-    { cube: inv0, rot: 0, inv: true },
-    { cube: c1, rot: 1, inv: false },
-    { cube: invertCube(c1), rot: 1, inv: true },
-    { cube: c2, rot: 2, inv: false },
-    { cube: invertCube(c2), rot: 2, inv: true },
+    { cube: c, inv: false },
+    { cube: invertCube(c), inv: true },
   ];
 
   let bestMoves: number[] | null = null;
-  let bestLen = 22;
+  let bestLen = 23;
+
+  const accept = (raw: number[] | null, inv: boolean) => {
+    if (!raw || raw.length >= bestLen) return;
+    let m = inv ? invertMoves(raw) : raw;
+    m = unmapMoves(m, rot);
+    if (isValidSolution(rawCube, m)) {
+      bestMoves = m;
+      bestLen = m.length;
+    }
+  };
 
   for (const v of views) {
-    if (bestLen <= 16) break;
-    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 800000, minTarget: 16, maxD2: 7 });
-    if (res.moves && res.moves.length < bestLen) {
-      let m = v.inv ? invertMoves(res.moves) : res.moves;
-      m = unmapMoves(m, v.rot);
-      if (isValidSolution(rawCube, m)) {
-        bestMoves = m;
-        bestLen = m.length;
-      }
-    }
+    if (bestLen <= 14) break;
+    const res = solve(v.cube, { maxLength: Math.min(18, bestLen - 1), nodes: 1500000, minTarget: 14, maxD2: 5 });
+    accept(res.moves, v.inv);
   }
 
-  if (!bestMoves) {
-    const res = solve(rawCube, { maxLength: 24, nodes: 3000000, minTarget: 18, maxD2: 14 });
-    bestMoves = res.moves && isValidSolution(rawCube, res.moves) ? res.moves : [];
+  for (const v of views) {
+    if (bestLen <= 14) break;
+    const res = solve(v.cube, { maxLength: Math.min(19, bestLen - 1), nodes: 6500000, minTarget: 14, maxD2: 8 });
+    accept(res.moves, v.inv);
+  }
+
+  if (bestLen > 18) {
+    const res = solve(views[0].cube, { maxLength: bestLen - 1, nodes: 3000000, minTarget: 17, maxD2: 14 });
+    accept(res.moves, false);
   }
 
   return bestMoves;
 }
 
-const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
-const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-initOptimalTables();
-for (const id of readdirSync(I).sort()) {
-  const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
-  const rawCube = Cube.fromFacelets(facelets);
-  if (rawCube === null) throw new Error(`${id}/cube.txt names no cube`);
-  const moves = solveOptimal(rawCube);
-  mkdirSync(join(O, id), { recursive: true });
-  writeFileSync(join(O, id, 'solution.txt'), moves.map(moveName).join(' ') + '\n');
+if (!isMainThread) {
+  initTables();
+  const rot = workerData.rot as number;
+  parentPort!.on('message', (msg: { id: string; facelets: string }) => {
+    const rawCube = Cube.fromFacelets(msg.facelets)!;
+    const moves = solveAxis(rawCube, rot);
+    parentPort!.postMessage({ id: msg.id, moves });
+  });
+} else {
+  const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
+  const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+  const selfUrl = fileURLToPath(import.meta.url);
+
+  const workers = [0, 1, 2].map((rot) => new Worker(selfUrl, { workerData: { rot } }));
+
+  const solveAll = async () => {
+    const ids = readdirSync(I).sort();
+    for (const id of ids) {
+      const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
+      const rawCube = Cube.fromFacelets(facelets);
+      if (rawCube === null) throw new Error(`${id}/cube.txt names no cube`);
+
+      const results = await Promise.all(
+        workers.map(
+          (w) =>
+            new Promise<number[] | null>((resolve) => {
+              w.once('message', (msg: { id: string; moves: number[] | null }) => resolve(msg.moves));
+              w.postMessage({ id, facelets });
+            })
+        )
+      );
+
+      let best: number[] | null = null;
+      for (const m of results) {
+        if (m && isValidSolution(rawCube, m)) {
+          if (!best || m.length < best.length) best = m;
+        }
+      }
+      if (!best) best = [];
+
+      mkdirSync(join(O, id), { recursive: true });
+      writeFileSync(join(O, id, 'solution.txt'), best.map(moveName).join(' ') + '\n');
+    }
+    await Promise.all(workers.map((w) => w.terminate()));
+  };
+
+  await solveAll();
 }
