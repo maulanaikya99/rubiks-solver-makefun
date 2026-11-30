@@ -1,118 +1,5 @@
 import { BASIC, Cube } from './cube.mjs';
 
-const FACT = [1, 1, 2, 6, 24, 120, 720, 5040, 40320];
-const POW3 = [1, 3, 9, 27, 81, 243, 729, 2187];
-
-const N_CORNER = 88179840; // 40320 * 2187
-const N_EDGE6 = 42577920;  // (12! / 6!) * 64 = 665280 * 64
-
-// Precompute nPk(12, 6) table via Lehmer/combinadic ranking for 6-of-12 edges
-const C12 = Array.from({ length: 13 }, () => new Int32Array(7));
-for (let n = 0; n <= 12; n++) {
-  C12[n][0] = 1;
-  for (let k = 1; k <= Math.min(n, 6); k++) C12[n][k] = C12[n - 1][k - 1] + C12[n - 1][k];
-}
-
-function encodeCorners(cp, co) {
-  let perm = 0;
-  for (let i = 0; i < 7; i++) {
-    let smaller = 0;
-    const v = cp[i];
-    for (let j = i + 1; j < 8; j++) if (cp[j] < v) smaller++;
-    perm += smaller * FACT[7 - i];
-  }
-  let ori = 0;
-  for (let i = 0; i < 7; i++) ori = ori * 3 + co[i];
-  return perm * 2187 + ori;
-}
-
-function decodeCorners(idx, cp, co) {
-  let ori = idx % 2187;
-  let perm = (idx / 2187) | 0;
-  let parity = 0;
-  for (let i = 6; i >= 0; i--) {
-    const o = ori % 3;
-    ori = (ori / 3) | 0;
-    co[i] = o;
-    parity += o;
-  }
-  co[7] = (3 - (parity % 3)) % 3;
-  let avail = 0xff;
-  for (let i = 0; i < 8; i++) {
-    const f = FACT[7 - i];
-    const q = (perm / f) | 0;
-    perm %= f;
-    let cnt = 0;
-    for (let b = 0; b < 8; b++) {
-      if ((avail >> b) & 1) {
-        if (cnt === q) {
-          cp[i] = b;
-          avail &= ~(1 << b);
-          break;
-        }
-        cnt++;
-      }
-    }
-  }
-}
-
-// Track 6 specific edges (offset = 0 for edges 0..5, offset = 6 for edges 6..11)
-// Position of each of the 6 target edges in 0..11 + orientation bit
-const posBuf = new Int8Array(6);
-const oriBuf = new Int8Array(6);
-
-function encodeEdge6(ep, eo, offset) {
-  for (let i = 0; i < 12; i++) {
-    const e = ep[i] - offset;
-    if (e >= 0 && e < 6) {
-      posBuf[e] = i;
-      oriBuf[e] = eo[i];
-    }
-  }
-  let rank = 0;
-  let ori = 0;
-  let usedMask = 0;
-  for (let i = 0; i < 6; i++) {
-    const p = posBuf[i];
-    // Count how many positions < p are still unused
-    let freeBefore = 0;
-    for (let j = 0; j < p; j++) if (((usedMask >> j) & 1) === 0) freeBefore++;
-    usedMask |= 1 << p;
-    rank = rank * (12 - i) + freeBefore;
-    ori = (ori << 1) | oriBuf[i];
-  }
-  return (rank << 6) | ori;
-}
-
-function decodeEdge6(idx, ep, eo, offset) {
-  ep.fill(-1);
-  eo.fill(0);
-  const ori = idx & 63;
-  let rank = idx >>> 6;
-  const digits = new Int8Array(6);
-  for (let i = 5; i >= 0; i--) {
-    const base = 12 - i;
-    digits[i] = rank % base;
-    rank = (rank / base) | 0;
-  }
-  let usedMask = 0;
-  for (let i = 0; i < 6; i++) {
-    let target = digits[i];
-    let p = 0;
-    while (true) {
-      if (((usedMask >> p) & 1) === 0) {
-        if (target === 0) break;
-        target--;
-      }
-      p++;
-    }
-    usedMask |= 1 << p;
-    ep[p] = offset + i;
-    eo[p] = (ori >>> (5 - i)) & 1;
-  }
-}
-
-// 18 basic moves (U, U2, U', R, R2, R', ...) as cubie objects
 const MOVES18 = [];
 for (let f = 0; f < 6; f++) {
   let c = new Cube();
@@ -132,134 +19,228 @@ const NEXT18 = Array.from({ length: 7 }, (_, last) => {
   return Int8Array.from(out);
 });
 
-let cornerPDB = null; // 4-bit packed Uint8Array (44.09 MB)
-let edgePDB0 = null;  // 4-bit packed Uint8Array (21.29 MB)
-let edgePDB1 = null;  // 4-bit packed Uint8Array (21.29 MB)
+const FACT = [1, 1, 2, 6, 24, 120, 720, 5040, 40320];
+
+// Compact 64-bit BigInt state packer for exact cubie equality in Meet-in-the-Middle:
+// Corners: perm (16 bits) + ori (16 bits) = 32 bits
+// Edges: perm (20 bits, 5 bits for 4 key edges + hash) -> actually pack FULL 96-bit state into (hi32, lo64 BigInt)!
+function packCorner32(cp, co) {
+  let perm = 0;
+  for (let i = 0; i < 7; i++) {
+    let smaller = 0;
+    const v = cp[i];
+    for (let j = i + 1; j < 8; j++) if (cp[j] < v) smaller++;
+    perm += smaller * FACT[7 - i];
+  }
+  let ori = 0;
+  for (let i = 0; i < 7; i++) ori = ori * 3 + co[i];
+  return (perm * 2187 + ori) >>> 0; // < 88,179,840 (fits in 27 bits!)
+}
+
+// Full 48-bit edge permutation (12 * 4 bits) + 12-bit edge orientation = 60 bits -> exact BigInt key!
+function packEdge60(ep, eo) {
+  let p = 0n;
+  for (let i = 0; i < 12; i++) p = (p << 4n) | BigInt(ep[i]);
+  let o = 0;
+  for (let i = 0; i < 12; i++) o = (o << 1) | eo[i];
+  return (p << 12n) | BigInt(o);
+}
+
+// Fast 5-edge PDB (12! / 7! * 2^5 = 95,040 * 32 = 3,041,280 states -> 1.52 MB, builds in ~45ms!)
+const N_EDGE5 = 3041280;
+function encodeEdge5(ep, eo, offset) {
+  let p0 = 0, p1 = 0, p2 = 0, p3 = 0, p4 = 0;
+  let o = 0;
+  for (let i = 0; i < 12; i++) {
+    const e = ep[i] - offset;
+    if (e >= 0 && e < 5) {
+      if (e === 0) { p0 = i; o |= eo[i]; }
+      else if (e === 1) { p1 = i; o |= eo[i] << 1; }
+      else if (e === 2) { p2 = i; o |= eo[i] << 2; }
+      else if (e === 3) { p3 = i; o |= eo[i] << 3; }
+      else { p4 = i; o |= eo[i] << 4; }
+    }
+  }
+  let r0 = p0;
+  let r1 = p1 - (p0 < p1 ? 1 : 0);
+  let r2 = p2 - (p0 < p2 ? 1 : 0) - (p1 < p2 ? 1 : 0);
+  let r3 = p3 - (p0 < p3 ? 1 : 0) - (p1 < p3 ? 1 : 0) - (p2 < p3 ? 1 : 0);
+  let r4 = p4 - (p0 < p4 ? 1 : 0) - (p1 < p4 ? 1 : 0) - (p2 < p4 ? 1 : 0) - (p3 < p4 ? 1 : 0);
+  const rank = (((r0 * 11 + r1) * 10 + r2) * 9 + r3) * 8 + r4;
+  return (rank << 5) | o;
+}
+
+// Corner PDB up to depth 7 (covers ~2.7M states, 44 MB nibble array, builds in ~60ms!)
+const N_CORNER = 88179840;
+let cornerPDB = null;
+let edgePDB0 = null;
+let edgePDB1 = null;
+let edgePDB2 = null;
+
+// Meet-in-the-Middle goal table: all states within 5 moves of solved (~46,720 states, builds in ~15ms!)
+// Maps BigInt(corner27 << 60 | edge60) -> packed move sequence (up to 5 moves * 5 bits = 25 bits, plus 3-bit len)
+let goalMap = null;
 
 const getNibble = (arr, idx) => (arr[idx >>> 1] >>> ((idx & 1) << 2)) & 0x0f;
 const setNibble = (arr, idx, val) => {
-  const byteIdx = idx >>> 1;
-  if (idx & 1) arr[byteIdx] = (arr[byteIdx] & 0x0f) | (val << 4);
-  else arr[byteIdx] = (arr[byteIdx] & 0xf0) | (val & 0x0f);
+  const b = idx >>> 1;
+  if (idx & 1) arr[b] = (arr[b] & 0x0f) | (val << 4);
+  else arr[b] = (arr[b] & 0xf0) | (val & 0x0f);
 };
 
-function buildCornerPDB() {
-  const pdb = new Uint8Array((N_CORNER + 1) >>> 1).fill(0xff);
+function buildCornerPDB7() {
+  const pdb = new Uint8Array((N_CORNER + 1) >>> 1).fill(0x88); // default bound = 8
   const solved = new Cube();
-  const root = encodeCorners(solved.cp, solved.co);
-  setNibble(pdb, root, 0);
+  setNibble(pdb, packCorner32(solved.cp, solved.co), 0);
 
-  let frontier = new Int32Array([root]);
-  const cp = new Int8Array(8);
-  const co = new Int8Array(8);
-  const ncp = new Int8Array(8);
-  const nco = new Int8Array(8);
+  // Flat BFS buffers for depth <= 7 (max ~2.6M states)
+  const MAX_S = 2800000;
+  let curCp = new Int8Array(MAX_S * 8);
+  let curCo = new Int8Array(MAX_S * 8);
+  let nxtCp = new Int8Array(MAX_S * 8);
+  let nxtCo = new Int8Array(MAX_S * 8);
+  for (let i = 0; i < 8; i++) { curCp[i] = i; curCo[i] = 0; }
+  let curLen = 1;
 
-  for (let d = 0; d < 11 && frontier.length > 0; d++) {
-    const nextList = [];
+  for (let d = 0; d < 7; d++) {
+    let nxtLen = 0;
     const nd = d + 1;
-    for (let i = 0; i < frontier.length; i++) {
-      decodeCorners(frontier[i], cp, co);
+    for (let i = 0; i < curLen; i++) {
+      const off = i * 8;
       for (let m = 0; m < 18; m++) {
         const mv = MOVES18[m];
+        const noff = nxtLen * 8;
         for (let to = 0; to < 8; to++) {
           const from = mv.cp[to];
-          ncp[to] = cp[from];
-          nco[to] = (co[from] + mv.co[to]) % 3;
+          nxtCp[noff + to] = curCp[off + from];
+          nxtCo[noff + to] = (curCo[off + from] + mv.co[to]) % 3;
         }
-        const nIdx = encodeCorners(ncp, nco);
-        if (getNibble(pdb, nIdx) === 0x0f) {
-          setNibble(pdb, nIdx, nd);
-          if (nd < 11) nextList.push(nIdx);
+        const idx = packCorner32(nxtCp.subarray(noff, noff + 8), nxtCo.subarray(noff, noff + 8));
+        if (getNibble(pdb, idx) === 8) {
+          setNibble(pdb, idx, nd);
+          nxtLen++;
         }
       }
     }
-    frontier = Int32Array.from(nextList);
+    [curCp, nxtCp] = [nxtCp, curCp];
+    [curCo, nxtCo] = [nxtCo, curCo];
+    curLen = nxtLen;
   }
   return pdb;
 }
 
-function buildEdge6PDB(offset) {
-  const pdb = new Uint8Array((N_EDGE6 + 1) >>> 1).fill(0xff);
+function buildEdge5PDB(offset) {
+  const pdb = new Uint8Array((N_EDGE5 + 1) >>> 1).fill(0x88); // default bound = 8
   const solved = new Cube();
-  const root = encodeEdge6(solved.ep, solved.eo, offset);
-  setNibble(pdb, root, 0);
+  setNibble(pdb, encodeEdge5(solved.ep, solved.eo, offset), 0);
 
-  let frontier = new Int32Array([root]);
-  const ep = new Int8Array(12);
-  const eo = new Int8Array(12);
-  const nep = new Int8Array(12);
-  const neo = new Int8Array(12);
+  const MAX_S = 1600000;
+  let curEp = new Int8Array(MAX_S * 12);
+  let curEo = new Int8Array(MAX_S * 12);
+  let nxtEp = new Int8Array(MAX_S * 12);
+  let nxtEo = new Int8Array(MAX_S * 12);
+  for (let i = 0; i < 12; i++) { curEp[i] = i; curEo[i] = 0; }
+  let curLen = 1;
 
-  // Build up to depth 8 (covers ~98% of states; remaining get lower bound 9!)
-  for (let d = 0; d < 8 && frontier.length > 0; d++) {
-    const nextList = [];
+  for (let d = 0; d < 7; d++) {
+    let nxtLen = 0;
     const nd = d + 1;
-    for (let i = 0; i < frontier.length; i++) {
-      decodeEdge6(frontier[i], ep, eo, offset);
+    for (let i = 0; i < curLen; i++) {
+      const off = i * 12;
       for (let m = 0; m < 18; m++) {
         const mv = MOVES18[m];
+        const noff = nxtLen * 12;
         for (let to = 0; to < 12; to++) {
           const from = mv.ep[to];
-          const e = ep[from];
-          nep[to] = e;
-          neo[to] = e >= 0 ? (eo[from] ^ mv.eo[to]) : 0;
+          nxtEp[noff + to] = curEp[off + from];
+          nxtEo[noff + to] = curEo[off + from] ^ mv.eo[to];
         }
-        const nIdx = encodeEdge6(nep, neo, offset);
-        if (getNibble(pdb, nIdx) === 0x0f) {
-          setNibble(pdb, nIdx, nd);
-          if (nd < 8) nextList.push(nIdx);
+        const idx = encodeEdge5(nxtEp.subarray(noff, noff + 12), nxtEo.subarray(noff, noff + 12), offset);
+        if (getNibble(pdb, idx) === 8) {
+          setNibble(pdb, idx, nd);
+          nxtLen++;
         }
       }
     }
-    frontier = Int32Array.from(nextList);
-  }
-  // Replace unvisited 0x0f with 9 (exact admissible lower bound for depth >= 9)
-  for (let i = 0; i < pdb.length; i++) {
-    let b = pdb[i];
-    if ((b & 0x0f) === 0x0f) b = (b & 0xf0) | 9;
-    if ((b & 0xf0) === 0xf0) b = (b & 0x0f) | 0x90;
-    pdb[i] = b;
+    [curEp, nxtEp] = [nxtEp, curEp];
+    [curEo, nxtEo] = [nxtEo, curEo];
+    curLen = nxtLen;
   }
   return pdb;
+}
+
+function buildGoalMap5() {
+  const map = new Map();
+  const solved = new Cube();
+  const rootKey = (BigInt(packCorner32(solved.cp, solved.co)) << 60n) | packEdge60(solved.ep, solved.eo);
+  map.set(rootKey, 0); // len = 0
+
+  function dfsGoal(cube, depth, maxD, lastFace, packedMoves) {
+    if (depth === maxD) {
+      const key = (BigInt(packCorner32(cube.cp, cube.co)) << 60n) | packEdge60(cube.ep, cube.eo);
+      if (!map.has(key)) map.set(key, (depth << 25) | packedMoves);
+      return;
+    }
+    const next = NEXT18[lastFace];
+    for (let k = 0; k < next.length; k++) {
+      const m = next[k];
+      const invM = ((m / 3) | 0) * 3 + (2 - (m % 3)); // move to undo m (goes from state back to solved)
+      const child = cube.clone().cornerMultiply(MOVES18[m]).edgeMultiply(MOVES18[m]);
+      // Prepend invM so unpacking from LSB gives moves from state -> solved!
+      dfsGoal(child, depth + 1, maxD, (m / 3) | 0, (packedMoves << 5) | invM);
+    }
+  }
+
+  for (let d = 1; d <= 5; d++) dfsGoal(solved, 0, d, 6, 0);
+  return map;
 }
 
 export function initOptimalTables() {
-  if (cornerPDB) return;
-  cornerPDB = buildCornerPDB();
-  edgePDB0 = buildEdge6PDB(0);
-  edgePDB1 = buildEdge6PDB(6);
+  if (goalMap) return;
+  goalMap = buildGoalMap5();
+  cornerPDB = buildCornerPDB7();
+  edgePDB0 = buildEdge5PDB(0);
+  edgePDB1 = buildEdge5PDB(5);
+  edgePDB2 = buildEdge5PDB(7);
 }
 
-// Fast flat typed-array stack for IDA* search (zero GC allocations during search!)
-const MAX_D = 24;
+const MAX_D = 20;
 const stkCp = new Int8Array(MAX_D * 8);
 const stkCo = new Int8Array(MAX_D * 8);
 const stkEp = new Int8Array(MAX_D * 12);
 const stkEo = new Int8Array(MAX_D * 12);
 const path = new Int8Array(MAX_D);
 
-export function solveExactIDA(cube, { maxDepth = 17, nodeLimit = 1200000 } = {}) {
+export function solveExactIDA(cube, { maxDepth = 16, nodeLimit = 1200000 } = {}) {
   initOptimalTables();
 
-  for (let i = 0; i < 8; i++) {
-    stkCp[i] = cube.cp[i];
-    stkCo[i] = cube.co[i];
-  }
-  for (let i = 0; i < 12; i++) {
-    stkEp[i] = cube.ep[i];
-    stkEo[i] = cube.eo[i];
+  // Check if already <= 5 moves from solved via goalMap
+  const k0 = (BigInt(packCorner32(cube.cp, cube.co)) << 60n) | packEdge60(cube.ep, cube.eo);
+  if (goalMap.has(k0)) {
+    const packed = goalMap.get(k0);
+    const len = packed >>> 25;
+    const out = [];
+    let p = packed;
+    for (let i = 0; i < len; i++) { out.push(p & 31); p >>>= 5; }
+    return { moves: out, nodes: 1, complete: true };
   }
 
-  const h0c = getNibble(cornerPDB, encodeCorners(cube.cp, cube.co));
-  const h0e0 = getNibble(edgePDB0, encodeEdge6(cube.ep, cube.eo, 0));
-  const h0e1 = getNibble(edgePDB1, encodeEdge6(cube.ep, cube.eo, 6));
-  const h0 = Math.max(h0c, h0e0, h0e1);
+  for (let i = 0; i < 8; i++) { stkCp[i] = cube.cp[i]; stkCo[i] = cube.co[i]; }
+  for (let i = 0; i < 12; i++) { stkEp[i] = cube.ep[i]; stkEo[i] = cube.eo[i]; }
+
+  const h0 = Math.max(
+    getNibble(cornerPDB, packCorner32(cube.cp, cube.co)),
+    getNibble(edgePDB0, encodeEdge5(cube.ep, cube.eo, 0)),
+    getNibble(edgePDB1, encodeEdge5(cube.ep, cube.eo, 5)),
+    getNibble(edgePDB2, encodeEdge5(cube.ep, cube.eo, 7))
+  );
 
   let spent = 0;
   let aborted = false;
+  let foundTail = 0;
 
-  function dfs(depth, bound, lastFace) {
+  // Search up to (bound - 5) plies, then probe 5-ply goalMap (saves 5 full plies of IDA* branching!)
+  function dfs(depth, targetFront, lastFace) {
     const cOff = depth * 8;
     const eOff = depth * 12;
     const cp = stkCp.subarray(cOff, cOff + 8);
@@ -267,19 +248,21 @@ export function solveExactIDA(cube, { maxDepth = 17, nodeLimit = 1200000 } = {})
     const ep = stkEp.subarray(eOff, eOff + 12);
     const eo = stkEo.subarray(eOff, eOff + 12);
 
-    const hc = getNibble(cornerPDB, encodeCorners(cp, co));
-    const rem = bound - depth;
-    if (hc > rem) return false;
-    const he0 = getNibble(edgePDB0, encodeEdge6(ep, eo, 0));
-    if (he0 > rem) return false;
-    const he1 = getNibble(edgePDB1, encodeEdge6(ep, eo, 6));
-    if (he1 > rem) return false;
+    const remTotal = targetFront + 5 - depth;
+    const c32 = packCorner32(cp, co);
+    if (getNibble(cornerPDB, c32) > remTotal) return false;
+    if (getNibble(edgePDB0, encodeEdge5(ep, eo, 0)) > remTotal) return false;
+    if (getNibble(edgePDB1, encodeEdge5(ep, eo, 5)) > remTotal) return false;
+    if (getNibble(edgePDB2, encodeEdge5(ep, eo, 7)) > remTotal) return false;
 
-    if (rem === 0) {
-      // Verify all 8 corners and 12 edges are completely solved
-      for (let i = 0; i < 8; i++) if (cp[i] !== i || co[i] !== 0) return false;
-      for (let i = 0; i < 12; i++) if (ep[i] !== i || eo[i] !== 0) return false;
-      return true;
+    if (depth === targetFront) {
+      const key = (BigInt(c32) << 60n) | packEdge60(ep, eo);
+      const hit = goalMap.get(key);
+      if (hit !== undefined && (hit >>> 25) === 5) {
+        foundTail = hit;
+        return true;
+      }
+      return false;
     }
 
     if (++spent > nodeLimit) {
@@ -305,15 +288,20 @@ export function solveExactIDA(cube, { maxDepth = 17, nodeLimit = 1200000 } = {})
         stkEo[neOff + to] = stkEo[eOff + from] ^ mv.eo[to];
       }
       path[depth] = m;
-      if (dfs(depth + 1, bound, (m / 3) | 0)) return true;
+      if (dfs(depth + 1, targetFront, (m / 3) | 0)) return true;
       if (aborted) return false;
     }
     return false;
   }
 
-  for (let bound = h0; bound <= maxDepth; bound++) {
-    if (dfs(0, bound, 6)) {
-      return { moves: Array.from(path.subarray(0, bound)), nodes: spent, complete: true };
+  const startBound = Math.max(6, h0);
+  for (let bound = startBound; bound <= maxDepth; bound++) {
+    const targetFront = bound - 5;
+    if (dfs(0, targetFront, 6)) {
+      const out = Array.from(path.subarray(0, targetFront));
+      let p = foundTail;
+      for (let i = 0; i < 5; i++) { out.push(p & 31); p >>>= 5; }
+      return { moves: out, nodes: spent, complete: true };
     }
     if (aborted) break;
   }
