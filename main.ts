@@ -30,9 +30,13 @@ function invertCube(c: Cube): Cube {
 
 const S_URF_INV = invertCube(S_URF);
 
+function mul(a: Cube, b: Cube): Cube {
+  return a.clone().cornerMultiply(b).edgeMultiply(b);
+}
+
 function conjugateCube(c: Cube, s: Cube, sInv: Cube): Cube {
   // Returns sInv * c * s (expresses scramble c in the rotated coordinate frame)
-  return sInv.clone().multiply(c).multiply(s);
+  return mul(mul(sInv, c), s);
 }
 
 function unmapMoves(moves: number[], rotCount: number): number[] {
